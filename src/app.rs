@@ -351,10 +351,22 @@ fn install_macos(dir: &Path, bytes: &[u8], say: crate::actions::Say) -> Res<()> 
             .status()
             .map(|s| s.success())
             .unwrap_or(false);
-        let info = Command::new("codesign").args(["-dv"]).arg(&app).output().map_err(|e| e.to_string())?;
+        // -dvv imzalayan zincirini (Authority) yazar; -dv yazmaz.
+        let info = Command::new("codesign").args(["-dvv"]).arg(&app).output().map_err(|e| e.to_string())?;
         let info = String::from_utf8_lossy(&info.stderr);
-        if !check || !info.contains("Authority=Developer ID Application: Discord, Inc.") {
-            return Err("imza doğrulanamadı (Discord, Inc. değil)".to_string());
+        let signer_ok = info.contains("Authority=Developer ID Application: Discord, Inc. (53Q6R32WPB)")
+            && info.lines().any(|l| l.trim() == "TeamIdentifier=53Q6R32WPB");
+        // Apple onayı (notarization) ve Gatekeeper değerlendirmesi
+        let notarized = Command::new("spctl")
+            .args(["--assess", "--type", "execute"])
+            .arg(&app)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !check || !signer_ok || !notarized {
+            return Err(format!(
+                "imza doğrulanamadı (bütünlük: {check}, Discord, Inc. 53Q6R32WPB: {signer_ok}, Apple onayı: {notarized})"
+            ));
         }
         say("İmza doğrulandı (Discord, Inc.). Uygulamalar klasörüne kopyalanıyor...");
         let ok = Command::new("ditto").arg(&app).arg("/Applications/Discord.app").status();

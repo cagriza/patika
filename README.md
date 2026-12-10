@@ -80,7 +80,8 @@ izin listesi bilerek genişletilebilir; varsayılan boştur.
 
 - **Ses ve ekran paylaşımı** UDP (WebRTC) kullanır, tünelden geçmez. Operatör Discord
   ses sunucularını da engelliyorsa ses çalışmayabilir.
-- **Windows güncelleyicisi** vekil ayarını dinlemeyebilir. Takılırsa bir kez yönetici
+- **Windows güncelleyicisi** vekil ayarını dinlemeyebilir. (macOS'ta gerekmez:
+  updates.discord.com tünelden geçiyor, 2026-12-10'da doğrulandı.) Takılırsa bir kez yönetici
   olarak `patika yonlendirme ac`: yalnızca 4 Discord güncelleme adresi hosts ile tünele
   yönlendirilir. Bu açıkken Discord'un güncellenmesi için patika çalışmalıdır.
   `patika kaldir` geri alır.
