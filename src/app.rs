@@ -265,7 +265,7 @@ pub fn open_browser(port: u16) -> Res<()> {
 // ---------------------------------------------------------------- kurulum
 
 /// Discord kurulum dosyasını kendi hizmetimiz üzerinden indirir, imzasını doğrular, kurar.
-pub async fn install_discord(port: u16) -> Res<()> {
+pub async fn install_discord(port: u16, say: crate::actions::Say<'_>) -> Res<()> {
     let platform = if cfg!(windows) {
         "win"
     } else if cfg!(target_os = "macos") {
@@ -279,7 +279,7 @@ pub async fn install_discord(port: u16) -> Res<()> {
         .build()
         .map_err(|e| e.to_string())?;
     let url = format!("https://discord.com/api/download?platform={platform}");
-    println!("Discord indiriliyor...");
+    say("Discord indiriliyor...");
     let resp = client.get(&url).send().await.map_err(|e| format!("indirilemedi: {e}"))?;
     if !resp.status().is_success() {
         return Err(format!("indirme yanıtı: {}", resp.status()));
@@ -295,13 +295,13 @@ pub async fn install_discord(port: u16) -> Res<()> {
     let dir = data_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     if cfg!(windows) {
-        install_windows(&dir, &bytes)
+        install_windows(&dir, &bytes, say)
     } else {
-        install_macos(&dir, &bytes)
+        install_macos(&dir, &bytes, say)
     }
 }
 
-fn install_windows(dir: &Path, bytes: &[u8]) -> Res<()> {
+fn install_windows(dir: &Path, bytes: &[u8], say: crate::actions::Say) -> Res<()> {
     let setup = dir.join("DiscordSetup.exe");
     std::fs::write(&setup, bytes).map_err(|e| e.to_string())?;
     let ps = format!(
@@ -316,7 +316,7 @@ fn install_windows(dir: &Path, bytes: &[u8]) -> Res<()> {
         let _ = std::fs::remove_file(&setup);
         return Err(format!("imza doğrulanamadı: {}", String::from_utf8_lossy(&out.stdout).trim()));
     }
-    println!("İmza doğrulandı (Discord Inc.). Kuruluyor (1-3 dk)...");
+    say("İmza doğrulandı (Discord Inc.). Kuruluyor (1-3 dk)...");
     Command::new(&setup).spawn().map_err(|e| e.to_string())?;
     let t = Instant::now();
     while discord_exe().is_none() && t.elapsed() < Duration::from_secs(240) {
@@ -328,7 +328,7 @@ fn install_windows(dir: &Path, bytes: &[u8]) -> Res<()> {
     discord_exe().map(|_| ()).ok_or_else(|| "kurulum tamamlanmadı".into())
 }
 
-fn install_macos(dir: &Path, bytes: &[u8]) -> Res<()> {
+fn install_macos(dir: &Path, bytes: &[u8], say: crate::actions::Say) -> Res<()> {
     let dmg = dir.join("Discord.dmg");
     let mnt = dir.join("dmg-baglama");
     std::fs::write(&dmg, bytes).map_err(|e| e.to_string())?;
@@ -356,7 +356,7 @@ fn install_macos(dir: &Path, bytes: &[u8]) -> Res<()> {
         if !check || !info.contains("Authority=Developer ID Application: Discord, Inc.") {
             return Err("imza doğrulanamadı (Discord, Inc. değil)".to_string());
         }
-        println!("İmza doğrulandı (Discord, Inc.). /Applications'a kopyalanıyor...");
+        say("İmza doğrulandı (Discord, Inc.). Uygulamalar klasörüne kopyalanıyor...");
         let ok = Command::new("ditto").arg(&app).arg("/Applications/Discord.app").status();
         if !matches!(ok, Ok(s) if s.success()) {
             return Err("kopyalanamadı".into());

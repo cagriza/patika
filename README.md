@@ -1,69 +1,98 @@
 # patika
 
-Yalnızca Discord'u etkileyen yerel bağlantı yardımcısı. VPN değildir: trafik başka bir
-sunucuya gitmez, bilgisayarın geri kalanına dokunulmaz.
+Bilgisayarında çalışan, **yalnızca Discord'a açılan** küçük bir tünel. VPN değildir:
+trafik başka bir sunucuya gitmez, Discord dışındaki hiçbir program ya da site etkilenmez.
 
-DiscordPass'in (baristilki/DiscordPass) yaklaşımı örnek alındı. Kod sıfırdan yazıldı ve
-güven açısından bilerek farklı tasarlandı (aşağıya bak).
+## Ne yapar
 
-## Nasıl çalışır
-
-Türkiye'deki engel iki katmanlı:
+Türkiye'de Discord iki katmanda engelleniyor:
 
 1. **DNS zehirleme:** operatör DNS'i Discord'a yanlış adres verir.
-   → patika adları yalnızca şifreli DNS (DoH, 1.1.1.1 / 8.8.8.8, IP ile) üzerinden çözer.
-2. **SNI tabanlı DPI:** TLS bağlantısının ilk paketindeki site adı görülünce bağlantı kesilir.
-   → patika TLS ClientHello'yu site adının içinden geçen 3 ayrı TLS kaydına böler ve
-   her birini ayrı TCP paketiyle gönderir. Sunucu birleştirir, DPI adı göremez.
+   patika adları yalnızca şifreli DNS (DoH: 1.1.1.1, 8.8.8.8) ile çözer.
+2. **DPI (paket inceleme):** şifreli bağlantının ilk paketinde açık yazan site adı (SNI)
+   görülünce bağlantı kesilir. patika bu ilk paketi, site adının ortasından geçen
+   parçalara bölerek gönderir. Sunucu parçaları birleştirir, DPI adı göremez.
 
-Discord, `--proxy-server=socks5://127.0.0.1:17654` ile açılır. Yalnızca bu Discord süreci
-vekili kullanır. Yerel DNS de kapatılır (`--host-resolver-rules`), QUIC kapatılır.
+Discord bu tünele bağlı olarak açılır (`--proxy-server=socks5://127.0.0.1:17654`).
+Şifreleme Discord ile sunucu arasında uçtan uca kalır, patika içeriği hiçbir zaman görmez.
 
-Bu ağda ölçüldü (2026-12-10): doğrudan bağlantı `discord.com` → kesiliyor (curl 35);
-doğru IP ile ama parçasız → yine kesiliyor; patika üzerinden → 200.
+## Güvenlik tasarımı
+
+| İlke | Uygulama |
+|---|---|
+| Yalnızca Discord | İzin listesi: Discord alan adları + giriş doğrulaması (hCaptcha). Diğer her ad reddedilir. |
+| IP ile bağlantı yok | Ad yerine doğrudan IP isteyen bağlantılar reddedilir. |
+| İç ağa kapı yok | Çözülen adres yerel ağ / bu bilgisayar ise bağlanılmaz (DNS ile yanıltma, döngü). |
+| Yalnızca bu bilgisayar | Tünel 127.0.0.1'de dinler, dışarıdan erişilemez. |
+| İçerik görülmez | TLS açılmaz, sertifika değiştirilmez; yalnızca paket sınırları değişir. |
+| Kayıt tutulmaz | Günlükte varsayılan olarak site adı yok; yalnızca sayaçlar. |
+| Otomatik güncelleme yok | Program kendini internetten indirip değiştirmez. Yeni sürümü biz derleriz. |
+| Discord kurulumu doğrulanır | İndirilen kurulumun kod imzası "Discord, Inc." değilse kurulmaz. |
+| Durum bilgisi korunur | Yerel durum uç noktası tarayıcı sayfalarından okunamaz (Origin/Host denetimi). |
+
+`patika test` bunu her seferinde doğrular: Discord açılır, `example.com` ve `1.1.1.1` reddedilir.
+
+## Hatta göre kendini uyarlama
+
+Operatörden operatöre DPI farklı davranır. patika üç bölme yöntemi taşır:
+
+- `kayit`: ilk paket 3 ayrı TLS kaydına bölünür
+- `tcp`: tek TLS kaydı, TCP parçaları site adının içinden kesilir
+- `kayit+tcp`: ikisi birlikte
+
+Bir yöntem kesilirse tünel sıradakine geçer ve çalışanı kaydeder. Discord yeniden
+bağlandığında yeni yöntem kullanılır. Aynı bağlantı içinde yeniden deneme yapılmaz,
+çünkü ölçümde DPI'nin kestiği ilk paketi hatırladığı ve tekrarını da kestiği görüldü.
+
+2026-12-10 ölçümü (bu ağ):
+
+| Deneme | Sonuç |
+|---|---|
+| Doğrudan bağlantı | kesildi |
+| Doğru IP, bölmesiz | kesildi |
+| `tcp` | kesildi (DPI TCP parçalarını birleştiriyor) |
+| `kayit` | açıldı (~0,5 sn) |
+| `kayit+tcp` | açıldı |
 
 ## Kullanım
 
+**Mac:** `Patika.app`'i aç. Menü çubuğunda halka simgesi çıkar (bağlıyken ortası dolu).
+Menüde: Discord'u Aç, Tarayıcıda Aç, Bağlantıyı Test Et, Açılışta Başlat, Çık.
+
+**Windows:** `patika.exe`'yi aç. Saatin yanında simge çıkar, menü aynı.
+
+Komut satırı:
 ```
-patika            # = patika ac: hizmeti başlatır, Discord'u bağlı açar
-patika tarayici   # Discord'u ayrı Chrome/Edge penceresinde açar (kurulum gerektirmez)
-patika kur        # Discord'u indirir, imzasını doğrular (Discord, Inc.), kurar
-patika test       # discord.com, gateway, cdn adreslerini dener
+patika test        # hattı ölç, en iyi yöntemi seç, doğrula
+patika ac          # Discord'u tünele bağlı aç
+patika tarayici    # Discord'u ayrı bir Chrome/Edge penceresinde aç
+patika kur         # Discord'u indir, imzayı doğrula, kur
 patika durum | durdur | kaldir
-patika yonlendirme ac|kapat   # yalnızca Windows, yönetici: güncelleyici için hosts
+patika acilis ac|kapat
+patika yonlendirme ac|kapat   # yalnızca Windows, yönetici
 ```
 
-Hizmet arka planda çalışır. Günlük:
-macOS `~/Library/Application Support/Patika/patika.log`, Windows `%LOCALAPPDATA%\Patika\patika.log`.
-Varsayılan günlükte site adı yazılmaz; `patika servis --ayrintili` ile ön planda görülebilir.
-
-## DiscordPass'ten farkları
-
-| Konu | DiscordPass | patika |
-|---|---|---|
-| Otomatik güncelleme | 6 saatte bir GitHub'dan exe indirip kendini değiştirir (SHA256 aynı sürümden gelir, imza yok) | **Yok.** Güncellemeyi biz derleriz |
-| Yapı | C# WPF + gömülü Rust exe | Tek Rust programı, ~1,9 MB |
-| Platform | Windows | macOS, Windows, Linux |
-| Discord kurulumu | Sadece "MZ" başlığı kontrolü | Kod imzası doğrulanır (Discord, Inc.) |
-| "Onar" | `%LOCALAPPDATA%\Discord` klasörünü siler | Yok (veri silen işlem yok) |
-| hosts | Her çalıştırmada yönetici izni ister | İsteğe bağlı, yalnızca Windows'ta, tek komut |
-| Saydam 443 dinleyici | Her SNI'yi iletir | Yalnızca Discord adlarını kabul eder |
-| Vekil hedefleri | Sınırsız | 127.0.0.1 ve yerel ağ reddedilir (döngü / iç ağa kapı olmaz) |
-| DoH | Sorgu dizesi kaçışsız, 8.8.8.8 / 9.9.9.9 uç noktaları yanlış | Ad doğrulanır, doğru uç noktalar, TTL'ye göre önbellek |
-| Bağlantı denetimi | Günlük dosyasında metin arar | Yerel `/durum` uç noktası (tarayıcı sayfaları okuyamaz) |
+Dosyalar: macOS `~/Library/Application Support/Patika/`, Windows `%LOCALAPPDATA%\Patika\`
+(`ayarlar.json`, `patika.log`). `ayarlar.json` içine `"ek_alanlar": ["ornek.com"]` yazılarak
+izin listesi bilerek genişletilebilir; varsayılan boştur.
 
 ## Sınırlar
 
-- Sesli sohbet ve ekran paylaşımı UDP (WebRTC) kullanır, SOCKS üzerinden geçmez.
-  Operatör ses sunucularını da engellerse ses çalışmayabilir (DiscordPass'te de aynı).
-- Windows'ta Discord güncelleyicisi vekil ayarını dinlemezse `patika yonlendirme ac`
-  gerekir. Bu açıkken Discord'un güncellenebilmesi için patika hizmetinin çalışması gerekir.
-  `patika kaldir` satırları geri alır.
+- **Ses ve ekran paylaşımı** UDP (WebRTC) kullanır, tünelden geçmez. Operatör Discord
+  ses sunucularını da engelliyorsa ses çalışmayabilir.
+- **Windows güncelleyicisi** vekil ayarını dinlemeyebilir. Takılırsa bir kez yönetici
+  olarak `patika yonlendirme ac`: yalnızca 4 Discord güncelleme adresi hosts ile tünele
+  yönlendirilir. Bu açıkken Discord'un güncellenmesi için patika çalışmalıdır.
+  `patika kaldir` geri alır.
+- Windows sürümü CI'da derlenir; gerçek Windows'ta henüz denenmedi.
 
 ## Derleme
 
 ```
 cargo test
-cargo build --release      # target/release/patika
+cargo build --release          # target/release/patika
+./scripts/paketle-mac.sh       # dist/Patika.app
 ```
-Windows ikilisi CI'da (`.github/workflows/ci.yml`, windows-latest) derlenir.
+Kod düzeni: `tls.rs` (ClientHello ayrıştırma), `desync.rs` (bölme yöntemleri),
+`policy.rs` (izin listesi), `dns.rs` (DoH), `proxy.rs` (tünel), `app.rs` (sistem işleri),
+`actions.rs` (CLI ve simgenin ortak işlemleri), `tray.rs` (simge).

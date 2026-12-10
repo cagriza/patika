@@ -1,7 +1,13 @@
-//! patika — Discord'a özel yerel bağlantı yardımcısı.
+//! patika — yalnızca Discord'a açılan yerel, güvenli tünel.
 //!
+//! Argümansız açılınca menü çubuğu / bildirim alanı simgesi başlar.
 //! Komutlar için: `patika yardim`
 
+// Windows'ta çift tıklamayla konsol penceresi açılmasın; komut satırından
+// çalıştırıldığında üst konsola bağlanılır (attach_console).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod actions;
 mod app;
 mod config;
 mod desync;
@@ -9,27 +15,28 @@ mod dns;
 mod policy;
 mod proxy;
 mod tls;
-
-use desync::Method;
-
-use std::time::{Duration, Instant};
+#[cfg(any(target_os = "macos", windows))]
+mod tray;
 
 const HELP: &str = "\
-patika — yalnızca Discord'u etkileyen yerel bağlantı yardımcısı
+patika — yalnızca Discord'a açılan yerel tünel
 
 Kullanım: patika [komut] [--port N]
 
-  ac            Hizmeti başlatır ve Discord'u hizmete bağlı açar (varsayılan komut)
-  tarayici      Discord'u ayrı bir tarayıcı penceresinde (uygulama modu) açar
+  (komutsuz)    Menü çubuğu / bildirim alanı simgesini açar
+  ac            Tüneli başlatır ve Discord'u tünele bağlı açar
+  tarayici      Discord'u ayrı bir tarayıcı penceresinde açar
+  test          Hattı ölçer, en iyi yöntemi seçer, Discord erişimini doğrular
   kur           Discord'u indirir, imzasını doğrular ve kurar
-  test          discord.com'a hizmet üzerinden bağlanmayı dener
-  durum         Hizmet, Discord ve yönlendirme durumunu gösterir
-  durdur        Hizmeti durdurur
+  durum         Tünel ve Discord durumunu gösterir
+  durdur        Tüneli durdurur
+  acilis ac|kapat
+                Oturum açılınca simgeyi kendiliğinden başlat
   yonlendirme ac|kapat
                 (Windows, yönetici) Discord güncelleyicisi için hosts yönlendirmesi
-  kaldir        Hizmeti durdurur, yönlendirmeyi kaldırır
+  kaldir        Tüneli durdurur, yönlendirmeyi ve açılış kaydını kaldırır
   servis [--saydam] [--ayrintili]
-                Hizmeti ön planda çalıştırır (ayrintili: bağlanılan adları yazar)
+                Tüneli ön planda çalıştırır (ayrintili: bağlanılan adları yazar)
 ";
 
 fn main() {
@@ -38,24 +45,38 @@ fn main() {
     if let Some(i) = args.iter().position(|a| a == "--port") {
         match args.get(i + 1).and_then(|p| p.parse().ok()) {
             Some(p) => port = p,
-            None => fail("--port bir sayı bekliyor"),
+            None => exit_err("--port bir sayı bekliyor"),
         }
     }
     let flag = |f: &str| args.iter().any(|a| a == f);
-    let cmd = args.iter().find(|a| !a.starts_with("--") && a.parse::<u16>().is_err()).map(String::as_str);
-    let interactive = cmd.is_none();
+    let words: Vec<&str> = args
+        .iter()
+        .filter(|a| !a.starts_with("--") && a.parse::<u16>().is_err())
+        .map(String::as_str)
+        .collect();
+    let cmd = words.first().copied().unwrap_or("simge");
+    if cmd != "simge" {
+        attach_console();
+    }
+    let say = |s: &str| println!("{s}");
 
-    let result = match cmd.unwrap_or("ac") {
+    let result: app::Res<()> = match cmd {
+        "simge" => tray_or_open(port),
         "servis" => serve(port, flag("--saydam"), flag("--ayrintili")),
-        "ac" => open(port),
-        "tarayici" => browser(port),
-        "kur" => install(port),
-        "test" => self_test(port),
+        "ac" => actions::open_discord(port, &say),
+        "tarayici" => actions::open_browser(port, &say),
+        "kur" => actions::install(port, &say),
+        "test" => actions::test(port, &say).map(|m| println!("{m}")),
         "durum" => show_status(port),
         "durdur" => app::stop_service(port).map(|was| {
-            println!("{}", if was { "Hizmet durduruldu." } else { "Hizmet zaten çalışmıyordu." })
+            println!("{}", if was { "Tünel durduruldu." } else { "Tünel zaten çalışmıyordu." })
         }),
-        "yonlendirme" => match args.iter().skip_while(|a| *a != "yonlendirme").nth(1).map(String::as_str) {
+        "acilis" => match words.get(1).copied() {
+            Some("ac") => actions::set_autostart(true).map(|_| println!("Açılışta başlatma açık.")),
+            Some("kapat") => actions::set_autostart(false).map(|_| println!("Açılışta başlatma kapalı.")),
+            _ => Err("kullanım: patika acilis ac|kapat".into()),
+        },
+        "yonlendirme" => match words.get(1).copied() {
             Some("ac") => route(port, true),
             Some("kapat") => route(port, false),
             _ => Err("kullanım: patika yonlendirme ac|kapat".into()),
@@ -68,35 +89,40 @@ fn main() {
         other => Err(format!("bilinmeyen komut: {other}\n\n{HELP}")),
     };
 
-    if let Err(e) = &result {
-        eprintln!("Hata: {e}");
-    }
-    // Çift tıklamayla açıldıysa pencere hemen kapanmasın
-    if interactive && cfg!(windows) {
-        println!("\nKapatmak için Enter'a bas...");
-        let _ = std::io::stdin().read_line(&mut String::new());
-    }
-    if result.is_err() {
-        std::process::exit(1);
+    if let Err(e) = result {
+        exit_err(&e);
     }
 }
 
-fn fail(msg: &str) -> ! {
+fn exit_err(msg: &str) -> ! {
     eprintln!("Hata: {msg}");
-    std::process::exit(2);
+    std::process::exit(1);
 }
 
-fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .expect("tokio")
+#[cfg(windows)]
+fn attach_console() {
+    // GUI alt sistemiyle derlenmiş programı, çağrıldığı konsola bağlar.
+    unsafe {
+        windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS);
+    }
+}
+
+#[cfg(not(windows))]
+fn attach_console() {}
+
+#[cfg(any(target_os = "macos", windows))]
+fn tray_or_open(port: u16) -> app::Res<()> {
+    tray::run(port)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn tray_or_open(port: u16) -> app::Res<()> {
+    actions::open_discord(port, &|s: &str| println!("{s}"))
 }
 
 fn serve(port: u16, transparent: bool, verbose: bool) -> app::Res<()> {
     let s = config::load();
-    runtime()
+    actions::runtime()
         .block_on(proxy::run(proxy::Config {
             port,
             transparent,
@@ -108,160 +134,19 @@ fn serve(port: u16, transparent: bool, verbose: bool) -> app::Res<()> {
         .map_err(|e| format!("127.0.0.1:{port} dinlenemedi: {e}"))
 }
 
-/// Windows'ta hosts yönlendirmesi kuruluysa saydam dinleyici de gerekir.
-fn need_transparent() -> bool {
-    cfg!(windows) && app::route_active()
-}
-
-fn open(port: u16) -> app::Res<()> {
-    app::ensure_service(port, need_transparent())?;
-    println!("Hizmet çalışıyor (127.0.0.1:{port}).");
-    if app::discord_exe().is_none() {
-        println!("Discord kurulu değil.");
-        runtime().block_on(app::install_discord(port))?;
-    }
-    if cfg!(windows) && !app::route_active() {
-        println!(
-            "Not: Discord güncelleme denetiminde takılırsa bir kez yönetici olarak \
-             `patika yonlendirme ac` çalıştır."
-        );
-    }
-    if app::discord_running() {
-        println!("Açık Discord kapatılıyor (vekil ayarı ancak yeni açılışta geçerli olur)...");
-        app::quit_discord();
-    }
-    let t = Instant::now();
-    app::launch_discord(port)?;
-    println!("Discord açılıyor, bağlantı bekleniyor...");
-    if app::wait_connected(port, t, Duration::from_secs(60)) {
-        println!("Bağlandı. Discord hazır. Bu pencereyi kapatabilirsin; hizmet arka planda çalışır.");
-        Ok(())
-    } else {
-        Err(format!(
-            "Discord 60 sn içinde bağlanmadı. `patika test` ile dene, olmazsa `patika tarayici`. Günlük: {}",
-            app::log_path().display()
-        ))
-    }
-}
-
-fn browser(port: u16) -> app::Res<()> {
-    app::ensure_service(port, need_transparent())?;
-    app::open_browser(port)?;
-    println!("Discord ayrı bir tarayıcı penceresinde açıldı.");
-    Ok(())
-}
-
-fn install(port: u16) -> app::Res<()> {
-    app::ensure_service(port, need_transparent())?;
-    runtime().block_on(app::install_discord(port))?;
-    println!("Discord kuruldu. Açmak için: patika ac");
-    Ok(())
-}
-
-fn socks_client(port: u16, secs: u64) -> app::Res<reqwest::Client> {
-    reqwest::Client::builder()
-        .proxy(reqwest::Proxy::all(format!("socks5h://127.0.0.1:{port}")).map_err(|e| e.to_string())?)
-        .timeout(Duration::from_secs(secs))
-        .build()
-        .map_err(|e| e.to_string())
-}
-
-/// Tek bir yöntemi, geri dönüşü kapalı geçici bir tünelde ölçer.
-async fn measure(m: Method) -> app::Res<u128> {
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.map_err(|e| e.to_string())?;
-    let port = l.local_addr().map_err(|e| e.to_string())?.port();
-    let cfg = proxy::Config { port, transparent: false, verbose: false, method: m, fixed: true, extra_hosts: vec![] };
-    let server = tokio::spawn(proxy::serve(l, cfg));
-    let client = socks_client(port, 10)?;
-    let t = Instant::now();
-    let mut r = Ok(0);
-    for url in ["https://discord.com/api/v9/gateway", "https://gateway.discord.gg/"] {
-        if let Err(e) = client.get(url).send().await {
-            r = Err(e.to_string());
-            break;
-        }
-    }
-    server.abort();
-    r.map(|_: u128| t.elapsed().as_millis())
-}
-
-fn self_test(port: u16) -> app::Res<()> {
-    let rt = runtime();
-    println!("1) Bu hatta çalışan yöntemler ölçülüyor:");
-    let mut best: Option<(Method, u128)> = None;
-    for m in Method::ALL {
-        match rt.block_on(measure(m)) {
-            Ok(ms) => {
-                println!("  ✓ {:<10} {ms} ms", m.name());
-                if best.is_none_or(|(_, b)| ms < b) {
-                    best = Some((m, ms));
-                }
-            }
-            Err(_) => println!("  ✗ {:<10} kesildi", m.name()),
-        }
-    }
-    let Some((m, _)) = best else {
-        return Err("hiçbir yöntem bu hatta çalışmadı".into());
-    };
-    config::save_method(m);
-    println!("  → seçilen yöntem: {}", m.name());
-
-    // Çalışan hizmet farklı yöntemdeyse yeniden başlat
-    if app::status(port).is_some_and(|v| v["yontem"].as_str() != Some(m.name())) {
-        app::stop_service(port)?;
-    }
-    app::ensure_service(port, need_transparent())?;
-
-    println!("2) Hizmet üzerinden Discord adresleri:");
-    rt.block_on(async {
-        let client = socks_client(port, 15)?;
-        let mut all_ok = true;
-        for url in [
-            "https://discord.com/api/v9/gateway",
-            "https://gateway.discord.gg/",
-            "https://cdn.discordapp.com/",
-            "https://media.discordapp.net/",
-        ] {
-            let t = Instant::now();
-            match client.get(url).send().await {
-                // TLS el sıkışması tamamlandıysa engel aşılmıştır; HTTP kodu önemsiz
-                Ok(r) => println!("  ✓ {url}  ({}, {} ms)", r.status().as_u16(), t.elapsed().as_millis()),
-                Err(e) => {
-                    all_ok = false;
-                    println!("  ✗ {url}  ({e})");
-                }
-            }
-        }
-        println!("3) Tünelin yalnızca Discord'a açıldığı:");
-        for url in ["https://example.com/", "https://1.1.1.1/"] {
-            match client.get(url).send().await {
-                Ok(_) => {
-                    all_ok = false;
-                    println!("  ✗ {url} açıldı (açılmamalıydı!)");
-                }
-                Err(_) => println!("  ✓ {url} reddedildi"),
-            }
-        }
-        if all_ok {
-            println!("Tamam: Discord açık, başka hiçbir yere geçit yok.");
-            Ok(())
-        } else {
-            Err("test başarısız".into())
-        }
-    })
-}
-
 fn show_status(port: u16) -> app::Res<()> {
     match app::status(port) {
         Some(v) => println!(
-            "Hizmet   : çalışıyor (pid {}, {} sn, {} bağlantı, {} hata{})",
+            "Tünel    : çalışıyor (pid {}, {} sn, yöntem {}, {} bağlantı, {} reddedilen, {} hata{})",
             v["pid"],
             v["calisma_sn"],
+            v["yontem"].as_str().unwrap_or("?"),
             v["baglanti"],
+            v["reddedilen"],
             v["hata"],
             if v["saydam"].as_bool() == Some(true) { ", saydam mod açık" } else { "" }
         ),
-        None => println!("Hizmet   : kapalı"),
+        None => println!("Tünel    : kapalı"),
     }
     match app::discord_exe() {
         Some(p) => println!(
@@ -271,9 +156,11 @@ fn show_status(port: u16) -> app::Res<()> {
         ),
         None => println!("Discord  : kurulu değil"),
     }
+    println!("Açılışta : {}", if actions::autostart_enabled() { "başlar" } else { "başlamaz" });
     if cfg!(windows) {
         println!("Yönlendirme: {}", if app::route_active() { "kurulu" } else { "yok" });
     }
+    println!("Ayarlar  : {}", config::path().display());
     println!("Günlük   : {}", app::log_path().display());
     Ok(())
 }
@@ -297,8 +184,9 @@ fn uninstall(port: u16) -> app::Res<()> {
     if app::route_active() {
         app::set_route(false)?;
     }
+    let _ = actions::set_autostart(false);
     println!(
-        "Hizmet durduruldu, yönlendirme kaldırıldı. İstersen şu klasörü silebilirsin: {}",
+        "Tünel durduruldu; yönlendirme ve açılış kaydı kaldırıldı. İstersen şu klasörü silebilirsin: {}",
         app::data_dir().display()
     );
     Ok(())
