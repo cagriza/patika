@@ -166,7 +166,7 @@ pub fn autostart_enabled() -> bool {
     #[cfg(target_os = "macos")]
     return launch_agent().is_some_and(|p| p.exists());
     #[cfg(windows)]
-    return std::process::Command::new("reg")
+    return crate::app::tool("reg")
         .args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "Patika"])
         .output()
         .map(|o| o.status.success())
@@ -209,11 +209,11 @@ pub fn set_autostart(on: bool) -> Res<()> {
         let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
         let ok = if on {
             let val = format!("\"{}\" simge", exe.display());
-            std::process::Command::new("reg")
+            crate::app::tool("reg")
                 .args(["add", key, "/v", "Patika", "/t", "REG_SZ", "/d", &val, "/f"])
                 .output()
         } else {
-            std::process::Command::new("reg").args(["delete", key, "/v", "Patika", "/f"]).output()
+            crate::app::tool("reg").args(["delete", key, "/v", "Patika", "/f"]).output()
         };
         return match ok {
             Ok(o) if o.status.success() || !on => Ok(()),

@@ -99,8 +99,23 @@ pub fn stop_service(port: u16) -> Res<bool> {
     Err(if ok { "hizmet kapanmadı".into() } else { "hizmet durdurulamadı".into() })
 }
 
+/// Yardımcı komut (tasklist, taskkill, reg, powershell...). Windows'ta program GUI alt
+/// sistemiyle derlendiği için her konsol aracı kendi boş penceresini açar; durum her
+/// 3 sn'de yoklandığından pencere sürekli yanıp sönüyordu (2026-12-10, ilk Windows testi).
+/// CREATE_NO_WINDOW bunu engeller.
+pub fn tool(prog: &str) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(prog);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd
+}
+
 fn run_quiet(prog: &str, args: &[&str]) -> bool {
-    Command::new(prog)
+    tool(prog)
         .args(args)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -165,7 +180,7 @@ pub fn discord_exe() -> Option<PathBuf> {
 
 pub fn discord_running() -> bool {
     if cfg!(windows) {
-        Command::new("tasklist")
+        tool("tasklist")
             .args(["/FI", "IMAGENAME eq Discord.exe", "/NH"])
             .output()
             .map(|o| String::from_utf8_lossy(&o.stdout).contains("Discord.exe"))
@@ -308,7 +323,7 @@ fn install_windows(dir: &Path, bytes: &[u8], say: crate::actions::Say) -> Res<()
         "$s=Get-AuthenticodeSignature -LiteralPath '{}'; if($s.Status -eq 'Valid' -and $s.SignerCertificate.Subject -match 'O=\"?Discord,? Inc'){{exit 0}}else{{Write-Output $s.Status $s.SignerCertificate.Subject; exit 1}}",
         setup.display()
     );
-    let out = Command::new("powershell")
+    let out = tool("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
         .output()
         .map_err(|e| e.to_string())?;
