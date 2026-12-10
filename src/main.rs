@@ -81,6 +81,12 @@ fn main() {
             Some("kapat") => route(port, false),
             _ => Err("kullanım: patika yonlendirme ac|kapat".into()),
         },
+        // Gizli: UAC ile yükseltilmiş süreç yalnızca hosts'u yazar ve çıkar.
+        "yonlendirme-yaz" => match words.get(1).copied() {
+            Some("ac") => app::set_route(true),
+            Some("kapat") => app::set_route(false),
+            _ => Err("kullanım: patika yonlendirme-yaz ac|kapat".into()),
+        },
         "kaldir" => uninstall(port),
         "yardim" | "help" | "-h" | "--help" => {
             print!("{HELP}");
@@ -169,7 +175,7 @@ fn route(port: u16, on: bool) -> app::Res<()> {
     if !cfg!(windows) {
         return Err("yönlendirme yalnızca Windows'ta gerekir".into());
     }
-    app::set_route(on)?;
+    app::set_route_elevated(on)?;
     if on {
         app::ensure_service(port, true)?;
         println!("Yönlendirme kuruldu: {}", app::ROUTE_HOSTS.join(", "));
@@ -182,7 +188,7 @@ fn route(port: u16, on: bool) -> app::Res<()> {
 fn uninstall(port: u16) -> app::Res<()> {
     let _ = app::stop_service(port);
     if app::route_active() {
-        app::set_route(false)?;
+        app::set_route_elevated(false)?;
     }
     let _ = actions::set_autostart(false);
     println!(

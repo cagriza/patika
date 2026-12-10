@@ -26,12 +26,59 @@ pub fn start_service(port: u16) -> Res<()> {
     app::ensure_service(port, need_transparent())
 }
 
+/// Windows: Discord'un güncelleyicisi vekil ayarını dinlemez ve engele takılır. Onun
+/// 4 adresi hosts ile tünelin saydam dinleyicisine yönlendirilir. hosts'a yazmak yönetici
+/// gerektirdiğinden yalnızca bu yazma işi bir kerelik UAC izniyle yapılır; tünel
+/// normal kullanıcı olarak çalışmaya devam eder.
+pub fn ensure_route(say: Say) -> Res<()> {
+    if !cfg!(windows) || app::route_active() {
+        return Ok(());
+    }
+    say("Discord güncelleyicisi için bir kerelik yönetici izni isteniyor...");
+    app::set_route_elevated(true)?;
+    if !app::route_active() {
+        return Err("hosts yönlendirmesi yazılamadı".into());
+    }
+    say("Güncelleyici yönlendirmesi kuruldu.");
+    Ok(())
+}
+
+/// Tünelin kısa durumu (tanı kaydı ve hata iletileri için).
+fn tunnel_summary(port: u16) -> String {
+    let Some(v) = app::status(port) else { return "tünel kapalı".into() };
+    let names = |k: &str, f: &dyn Fn(&serde_json::Value) -> Option<String>| -> String {
+        let mut n: Vec<String> = v[k].as_array().map(|a| a.iter().filter_map(f).collect()).unwrap_or_default();
+        n.sort();
+        n.dedup();
+        n.join(" ")
+    };
+    format!(
+        "yöntem {}, saydam {}, {} bağlantı, {} hata, {} reddedilen; Discord adları: [{}]; reddedilen: [{}]",
+        v["yontem"].as_str().unwrap_or("?"),
+        v["saydam"],
+        v["baglanti"],
+        v["hata"],
+        v["reddedilen"],
+        names("discord_son", &|e| e["ad"].as_str().map(String::from)),
+        names("reddedilen_son", &|e| e.as_str().map(String::from)),
+    )
+}
+
 pub fn open_discord(port: u16, say: Say) -> Res<()> {
+    if let Err(e) = ensure_route(say) {
+        // Discord yine de açılmayı dener; güncelleme ekranında takılabilir.
+        say(&format!("Uyarı: {e}. Discord güncelleme ekranında takılabilir."));
+    }
     start_service(port)?;
+    if need_transparent() && app::status(port).is_some_and(|v| v["saydam"].as_bool() != Some(true)) {
+        say("Uyarı: 127.0.0.1:443 başka bir program tarafından kullanılıyor; güncelleyici yönlendirmesi çalışmayacak.");
+    }
     if app::discord_exe().is_none() {
         say("Discord kurulu değil, indiriliyor...");
         runtime().block_on(app::install_discord(port, say))?;
     }
+    let exe = app::discord_exe().ok_or("Discord bulunamadı")?;
+    say(&format!("Discord: {}", exe.display()));
     if app::discord_running() {
         say("Açık Discord kapatılıyor (tünel ayarı yeni açılışta geçerli olur)...");
         app::quit_discord();
@@ -39,7 +86,9 @@ pub fn open_discord(port: u16, say: Say) -> Res<()> {
     let t = Instant::now();
     app::launch_discord(port)?;
     say("Discord açılıyor, bağlantı bekleniyor...");
-    if app::wait_connected(port, t, Duration::from_secs(60)) {
+    let ok = app::wait_connected(port, t, Duration::from_secs(60));
+    say(&format!("Tünel: {}", tunnel_summary(port)));
+    if ok {
         say("Discord bağlandı.");
         Ok(())
     } else {

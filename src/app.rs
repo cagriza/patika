@@ -458,6 +458,72 @@ pub fn route_active() -> bool {
     std::fs::read_to_string(hosts_path()).map(|c| route_lines_present(&c)).unwrap_or(false)
 }
 
+/// Yönlendirmeyi yazar; yetki yoksa yalnızca bu iş için kendini UAC ile yükseltir
+/// (`patika yonlendirme-yaz ac|kapat`). Yükseltilmiş süreç hosts'u yazıp çıkar.
+pub fn set_route_elevated(on: bool) -> Res<()> {
+    if set_route(on).is_ok() {
+        return Ok(());
+    }
+    if !cfg!(windows) {
+        return Err("yönetici yetkisi gerekiyor".into());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let ps = format!(
+        "try {{ $p = Start-Process -FilePath '{}' -ArgumentList 'yonlendirme-yaz','{}' -Verb RunAs -Wait -PassThru; exit $p.ExitCode }} catch {{ exit 1223 }}",
+        exe.display().to_string().replace('\'', "''"),
+        if on { "ac" } else { "kapat" }
+    );
+    let st = tool("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| e.to_string())?;
+    match st.code() {
+        Some(0) => Ok(()),
+        Some(1223) => Err("yönetici izni verilmedi".into()),
+        c => Err(format!("hosts yazılamadı (çıkış kodu {c:?}); antivirüs engellemiş olabilir")),
+    }
+}
+
+// ---------------------------------------------------------------- işlem kaydı
+
+pub fn ops_log_path() -> PathBuf {
+    data_dir().join("islemler.log")
+}
+
+/// UTC zaman damgası (YYYY-MM-DD HH:MM:SS), ek bağımlılık olmadan.
+fn utc_now() -> String {
+    let s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let (days, rem) = (s.div_euclid(86_400), s.rem_euclid(86_400));
+    // Howard Hinnant'ın civil_from_days algoritması
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}", rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
+/// Simgeden yapılan işlemlerin adımlarını tanı için dosyaya ekler (en çok ~256 KB).
+pub fn ops_log(line: &str) {
+    let p = ops_log_path();
+    if std::fs::metadata(&p).is_ok_and(|m| m.len() > 256 * 1024) {
+        let _ = std::fs::remove_file(&p);
+    }
+    let _ = std::fs::create_dir_all(data_dir());
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+        let _ = writeln!(f, "{} UTC  {line}", utc_now());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -472,6 +538,15 @@ mod tests {
         let off = with_route(&on, false);
         assert_eq!(off, orig);
         assert!(!route_lines_present(off.as_str()));
+    }
+
+    #[test]
+    fn zaman_damgasi_bicimi() {
+        let t = utc_now();
+        assert_eq!(t.len(), 19);
+        assert!(t.starts_with("20"));
+        assert_eq!(&t[4..5], "-");
+        assert_eq!(&t[10..11], " ");
     }
 
     #[test]

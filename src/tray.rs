@@ -78,6 +78,7 @@ fn spawn_job(
         let say = move |s: &str| {
             let line = s.trim().to_string();
             if !line.is_empty() {
+                app::ops_log(&line);
                 let _ = p.lock().unwrap().send_event(Ev::Note(line));
             }
         };
@@ -85,6 +86,7 @@ fn spawn_job(
             Ok(m) => m,
             Err(e) => format!("Hata: {e}"),
         };
+        app::ops_log(&msg);
         let _ = proxy.send_event(Ev::Note(msg));
         busy.store(false, Ordering::SeqCst);
     });
@@ -111,7 +113,7 @@ pub fn run(port: u16) -> Res<()> {
     let web_i = MenuItem::new("Tarayıcıda Aç", true, None);
     let test_i = MenuItem::new("Bağlantıyı Test Et", true, None);
     let auto_i = CheckMenuItem::new("Açılışta Başlat", true, actions::autostart_enabled(), None);
-    let log_i = MenuItem::new("Günlüğü Göster", true, None);
+    let log_i = MenuItem::new("Kayıt Klasörünü Aç", true, None);
     let quit_i = MenuItem::new("Tüneli Kapat ve Çık", true, None);
     menu.append_items(&[
         &state_i,
@@ -131,7 +133,16 @@ pub fn run(port: u16) -> Res<()> {
     // Durum yoklayıcı; ilk turda hizmeti de başlatır.
     let poll = event_loop.create_proxy();
     std::thread::spawn(move || {
+        app::ops_log(&format!(
+            "simge başladı: patika {} ({} {}), Discord: {:?}, yönlendirme: {}",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            app::discord_exe(),
+            app::route_active()
+        ));
         if let Err(e) = actions::start_service(port) {
+            app::ops_log(&format!("Hata: tünel başlatılamadı: {e}"));
             let _ = poll.send_event(Ev::Note(format!("Hata: {e}")));
         }
         loop {
@@ -204,7 +215,7 @@ pub fn run(port: u16) -> Res<()> {
                     };
                     note_i.set_text(&msg);
                 } else if id == *log_i.id() {
-                    open_path(&app::log_path());
+                    open_path(&app::data_dir());
                 } else if id == *quit_i.id() {
                     let _ = app::stop_service(port);
                     tray.take();
@@ -218,7 +229,7 @@ pub fn run(port: u16) -> Res<()> {
 
 fn open_path(p: &std::path::Path) {
     #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg("-t").arg(p).spawn();
+    let _ = std::process::Command::new("open").arg(p).spawn();
     #[cfg(windows)]
-    let _ = std::process::Command::new("notepad").arg(p).spawn();
+    let _ = std::process::Command::new("explorer").arg(p).spawn();
 }
