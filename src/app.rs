@@ -285,7 +285,7 @@ pub async fn install_discord(port: u16) -> Res<()> {
         return Err(format!("indirme yanıtı: {}", resp.status()));
     }
     let final_host = resp.url().host_str().unwrap_or("").to_string();
-    if !crate::proxy::is_discord(&final_host) {
+    if !crate::policy::is_discord(&final_host) {
         return Err(format!("beklenmeyen indirme adresi: {final_host}"));
     }
     let bytes = resp.bytes().await.map_err(|e| format!("indirilemedi: {e}"))?;

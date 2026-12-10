@@ -3,9 +3,14 @@
 //! Komutlar için: `patika yardim`
 
 mod app;
+mod config;
+mod desync;
 mod dns;
+mod policy;
 mod proxy;
 mod tls;
+
+use desync::Method;
 
 use std::time::{Duration, Instant};
 
@@ -90,8 +95,16 @@ fn runtime() -> tokio::runtime::Runtime {
 }
 
 fn serve(port: u16, transparent: bool, verbose: bool) -> app::Res<()> {
+    let s = config::load();
     runtime()
-        .block_on(proxy::run(proxy::Config { port, transparent, verbose }))
+        .block_on(proxy::run(proxy::Config {
+            port,
+            transparent,
+            verbose,
+            method: s.method,
+            fixed: false,
+            extra_hosts: s.extra_hosts,
+        }))
         .map_err(|e| format!("127.0.0.1:{port} dinlenemedi: {e}"))
 }
 
@@ -145,14 +158,63 @@ fn install(port: u16) -> app::Res<()> {
     Ok(())
 }
 
+fn socks_client(port: u16, secs: u64) -> app::Res<reqwest::Client> {
+    reqwest::Client::builder()
+        .proxy(reqwest::Proxy::all(format!("socks5h://127.0.0.1:{port}")).map_err(|e| e.to_string())?)
+        .timeout(Duration::from_secs(secs))
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+/// Tek bir yöntemi, geri dönüşü kapalı geçici bir tünelde ölçer.
+async fn measure(m: Method) -> app::Res<u128> {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.map_err(|e| e.to_string())?;
+    let port = l.local_addr().map_err(|e| e.to_string())?.port();
+    let cfg = proxy::Config { port, transparent: false, verbose: false, method: m, fixed: true, extra_hosts: vec![] };
+    let server = tokio::spawn(proxy::serve(l, cfg));
+    let client = socks_client(port, 10)?;
+    let t = Instant::now();
+    let mut r = Ok(0);
+    for url in ["https://discord.com/api/v9/gateway", "https://gateway.discord.gg/"] {
+        if let Err(e) = client.get(url).send().await {
+            r = Err(e.to_string());
+            break;
+        }
+    }
+    server.abort();
+    r.map(|_: u128| t.elapsed().as_millis())
+}
+
 fn self_test(port: u16) -> app::Res<()> {
+    let rt = runtime();
+    println!("1) Bu hatta çalışan yöntemler ölçülüyor:");
+    let mut best: Option<(Method, u128)> = None;
+    for m in Method::ALL {
+        match rt.block_on(measure(m)) {
+            Ok(ms) => {
+                println!("  ✓ {:<10} {ms} ms", m.name());
+                if best.is_none_or(|(_, b)| ms < b) {
+                    best = Some((m, ms));
+                }
+            }
+            Err(_) => println!("  ✗ {:<10} kesildi", m.name()),
+        }
+    }
+    let Some((m, _)) = best else {
+        return Err("hiçbir yöntem bu hatta çalışmadı".into());
+    };
+    config::save_method(m);
+    println!("  → seçilen yöntem: {}", m.name());
+
+    // Çalışan hizmet farklı yöntemdeyse yeniden başlat
+    if app::status(port).is_some_and(|v| v["yontem"].as_str() != Some(m.name())) {
+        app::stop_service(port)?;
+    }
     app::ensure_service(port, need_transparent())?;
-    runtime().block_on(async {
-        let client = reqwest::Client::builder()
-            .proxy(reqwest::Proxy::all(format!("socks5h://127.0.0.1:{port}")).map_err(|e| e.to_string())?)
-            .timeout(Duration::from_secs(15))
-            .build()
-            .map_err(|e| e.to_string())?;
+
+    println!("2) Hizmet üzerinden Discord adresleri:");
+    rt.block_on(async {
+        let client = socks_client(port, 15)?;
         let mut all_ok = true;
         for url in [
             "https://discord.com/api/v9/gateway",
@@ -170,11 +232,21 @@ fn self_test(port: u16) -> app::Res<()> {
                 }
             }
         }
+        println!("3) Tünelin yalnızca Discord'a açıldığı:");
+        for url in ["https://example.com/", "https://1.1.1.1/"] {
+            match client.get(url).send().await {
+                Ok(_) => {
+                    all_ok = false;
+                    println!("  ✗ {url} açıldı (açılmamalıydı!)");
+                }
+                Err(_) => println!("  ✓ {url} reddedildi"),
+            }
+        }
         if all_ok {
-            println!("Tüm Discord adreslerine ulaşıldı.");
+            println!("Tamam: Discord açık, başka hiçbir yere geçit yok.");
             Ok(())
         } else {
-            Err("bazı adreslere ulaşılamadı".into())
+            Err("test başarısız".into())
         }
     })
 }
