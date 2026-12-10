@@ -1,0 +1,19 @@
+[package]
+name = "patika"
+version = "0.1.0"
+edition = "2021"
+description = "Yalnızca Discord için yerel bağlantı yardımcısı: DoH ile ad çözme + TLS ClientHello parçalama"
+license = "MIT"
+publish = false
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "macros", "time", "sync"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "http2", "socks"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
